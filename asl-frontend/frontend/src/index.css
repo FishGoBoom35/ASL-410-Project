@@ -1024,3 +1024,46 @@ footer span:last-child {
     white-space: normal;
   }
 }
+
+/* ---- live webcam + LLM answer (backend integration) ---- */
+.webcam-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1); /* mirror so it feels like a mirror */
+}
+
+.camera-feed .feed-label,
+.camera-feed .detection-chips,
+.camera-feed .tracking-label,
+.camera-feed .camera-message {
+  z-index: 1;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.answer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 16px 24px;
+  border-left: 2px solid #c8102e;
+  border-radius: 12px;
+  background: #0f0f0f;
+  color: #fff;
+}
+
+.answer-box p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.answer-box.is-error {
+  border-left-color: #b58b00;
+}

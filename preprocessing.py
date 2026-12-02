@@ -154,6 +154,6 @@ def build_dataset(n_frames=30, mode="summary"):
     print(f"Done: {len(X_df)} clips kept, {len(failed)} skipped")
     return X_df, failed
 
-X_df, failed = build_dataset()
-
-X_df.to_csv('dataset.csv', index=False)
+if __name__ == "__main__":
+    X_df, failed = build_dataset()
+    X_df.to_csv('dataset.csv', index=False)

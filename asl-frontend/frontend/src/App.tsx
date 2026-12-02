@@ -1,6 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-type AppState = "idle" | "high" | "low" | "nohands";
 
 type Question = {
   question: string;
@@ -38,7 +37,6 @@ const questions: Question[] = [
   { question: "What is the orientation plan?", words: ["ORIENTATION", "PLAN"] },
 ];
 
-const models = ["Random Forest", "Logistic Regression", "SVM", "XGBoost", "KNN"];
 
 function Header() {
   return (
@@ -81,49 +79,80 @@ function EditorialIntro() {
 
         <div className="facts bold-face">
           <span>11 SIGNS</span>
-          <span>/&nbsp; 5 MODELS</span>
-          <span>/&nbsp; REAL-TIME</span>
+          <span>/&nbsp; RANDOM FOREST</span>
+          <span>/&nbsp; LLM ANSWERS</span>
         </div>
       </div>
     </section>
   );
 }
 
+// ------------------------------------------------------------------ API
+// Talks to backend/server.py (FastAPI). Vite proxies /api to localhost:8000.
+
+const CLIP_MS = 2500; // length of one recorded sign
+
+type Guess = { sign: string; confidence: number };
+
+type Prediction = {
+  hands_detected: number;
+  sign: string | null;
+  confidence: number;
+  accepted?: boolean;
+  top3: Guess[];
+};
+
+type Sign = { word: string; confidence: number };
+
+type AppState = "idle" | "ready" | "recording" | "predicting" | "high" | "low" | "nohands";
+
+async function apiPredict(clip: Blob): Promise<Prediction> {
+  const form = new FormData();
+  form.append("video", clip, "clip.webm");
+  const res = await fetch("/api/predict", { method: "POST", body: form });
+  if (!res.ok) throw new Error((await res.json()).detail ?? "Prediction failed");
+  return res.json();
+}
+
+async function apiRespond(signs: Sign[]): Promise<string> {
+  const res = await fetch("/api/respond", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ signs: signs.map((s) => [s.word.toLowerCase(), s.confidence]) }),
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.detail ?? "LLM request failed");
+  return body.answer;
+}
+
+const pct = (n: number) => Math.round(n * 100);
+
+// ------------------------------------------------------------ components
+
 function StatusChip({ children }: { children: React.ReactNode }) {
   return <span className="status-chip">{children}</span>;
 }
 
-function CameraFeed({ state }: { state: AppState }) {
-  const isActive = state !== "idle";
-  const hasHands = state === "high" || state === "low";
-  const low = state === "low";
-
+function CameraFeed({
+  state,
+  videoRef,
+  hands,
+}: {
+  state: AppState;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  hands: number | null;
+}) {
   return (
     <div className="camera-feed">
+      <video ref={videoRef} className="webcam-video" autoPlay playsInline muted />
+
       <span className="feed-label">Webcam Feed</span>
 
       <div className="detection-chips">
-        <StatusChip>Hands detected: {hasHands ? 2 : 0}</StatusChip>
-        <StatusChip>FPS: {isActive ? 30 : "—"}</StatusChip>
+        <StatusChip>Hands detected: {hands ?? "—"}</StatusChip>
+        {state === "recording" && <StatusChip>● REC</StatusChip>}
+        {state === "predicting" && <StatusChip>Analyzing…</StatusChip>}
       </div>
-
-      {hasHands && (
-        <div className="hands">
-          <img
-            src={low ? "/assets/1b882.svg" : "/assets/c76e9.svg"}
-            width="187"
-            height="210.8"
-            alt="Left hand with 21 tracked landmarks"
-          />
-
-          <img
-            src={low ? "/assets/6935a.svg" : "/assets/4a876.svg"}
-            width="187"
-            height="210.8"
-            alt="Right hand with 21 tracked landmarks"
-          />
-        </div>
-      )}
 
       {state === "idle" && (
         <div className="camera-message">
@@ -135,11 +164,9 @@ function CameraFeed({ state }: { state: AppState }) {
       {state === "nohands" && (
         <div className="camera-message warning">
           <strong className="bold-face">No hands detected</strong>
-          <span>Bring both hands into the camera frame.</span>
+          <span>Bring your hands into the camera frame and sign again.</span>
         </div>
       )}
-
-      {hasHands && <span className="landmark-label">21 LANDMARKS / HAND</span>}
 
       <span className="tracking-label">
         Tracking: MediaPipe Hand Landmarker
@@ -150,17 +177,30 @@ function CameraFeed({ state }: { state: AppState }) {
 
 function CameraPanel({
   state,
-  setState,
+  videoRef,
+  hands,
+  onStart,
+  onRecord,
+  onReset,
 }: {
   state: AppState;
-  setState: (state: AppState) => void;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  hands: number | null;
+  onStart: () => void;
+  onRecord: () => void;
+  onReset: () => void;
 }) {
   const guidance = {
     idle: "Ready when you are.",
-    high: "Keep signing. We’re following your hands.",
-    low: "Hold your hand steady in frame",
+    ready: "Press Record Sign, then sign one word.",
+    recording: "Signing… hold it for a couple of seconds.",
+    predicting: "Reading your sign…",
+    high: "Got it. Record the next sign or ask your question.",
+    low: "Not sure about that one. Try that sign again.",
     nohands: "Keep your hands visible",
   }[state];
+
+  const busy = state === "recording" || state === "predicting";
 
   return (
     <section className="panel camera-panel">
@@ -172,27 +212,24 @@ function CameraPanel({
         </StatusChip>
       </div>
 
-      <CameraFeed state={state} />
+      <CameraFeed state={state} videoRef={videoRef} hands={hands} />
 
       <div className="camera-controls">
-        <button
-          className="primary-button bold-face"
-          onClick={() => setState("high")}
-        >
-          Start Camera&nbsp; →
-        </button>
+        {state === "idle" ? (
+          <button className="primary-button bold-face" onClick={onStart}>
+            Start Camera&nbsp; →
+          </button>
+        ) : (
+          <button
+            className="primary-button bold-face"
+            onClick={onRecord}
+            disabled={busy}
+          >
+            {state === "recording" ? "Recording…" : "Record Sign"}
+          </button>
+        )}
 
-        <button
-          className="secondary-button bold-face"
-          onClick={() => setState(state === "low" ? "nohands" : "low")}
-        >
-          Pause
-        </button>
-
-        <button
-          className="secondary-button bold-face"
-          onClick={() => setState("idle")}
-        >
+        <button className="secondary-button bold-face" onClick={onReset}>
           Reset
         </button>
       </div>
@@ -207,128 +244,80 @@ function CameraPanel({
   );
 }
 
-type PredictionData = {
-  sign: string;
-  confidence: string;
-  message: string;
-  score: number;
-  guesses: Array<[string, number | null]>;
-};
-
-const predictions: Record<AppState, PredictionData> = {
-  idle: {
-    sign: "Waiting for sign...",
-    confidence: "—%",
-    message: "Waiting for sign...",
-    score: 0,
-    guesses: [
-      ["—", null],
-      ["—", null],
-      ["—", null],
-    ],
-  },
-  high: {
-    sign: "HOW",
-    confidence: "92%",
-    message: "High confidence",
-    score: 92,
-    guesses: [
-      ["HOW", 92],
-      ["KEY", 5],
-      ["ORDER", 2],
-    ],
-  },
-  low: {
-    sign: "HOW",
-    confidence: "38%",
-    message: "Low confidence, try again",
-    score: 38,
-    guesses: [
-      ["HOW", 38],
-      ["KEY", 34],
-      ["ORDER", 22],
-    ],
-  },
-  nohands: {
-    sign: "—",
-    confidence: "—%",
-    message: "Waiting for hands...",
-    score: 0,
-    guesses: [
-      ["—", null],
-      ["—", null],
-      ["—", null],
-    ],
-  },
-};
-
 function PredictionPanel({
   state,
+  prediction,
+  models,
   model,
   setModel,
 }: {
   state: AppState;
+  prediction: Prediction | null;
+  models: string[];
   model: string;
   setModel: (model: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const data = predictions[state];
+  const isHigh = state === "high";
+  const waiting = !prediction?.sign;
+
+  const sign = waiting ? "Waiting for sign..." : prediction!.sign!.toUpperCase();
+  const score = waiting ? 0 : pct(prediction!.confidence);
+  const message = waiting
+    ? state === "nohands"
+      ? "Waiting for hands..."
+      : "Waiting for sign..."
+    : isHigh
+      ? "High confidence, added to your sentence"
+      : "Low confidence, try again";
+
+  const guesses: Array<[string, number | null]> = waiting
+    ? [["—", null], ["—", null], ["—", null]]
+    : prediction!.top3.map((g) => [g.sign.toUpperCase(), pct(g.confidence)]);
 
   return (
-    <section
-      className={`panel prediction-panel ${
-        state === "high" ? "is-high" : ""
-      }`}
-    >
+    <section className={`panel prediction-panel ${isHigh ? "is-high" : ""}`}>
       <div className="current-prediction">
         <h2 className="bold-face">Predicted Sign</h2>
 
         <strong
-          className={`predicted-sign bold-face ${
-            state === "idle" ? "is-waiting" : ""
-          } ${state === "high" ? "red" : ""}`}
+          className={`predicted-sign bold-face ${waiting ? "is-waiting" : ""} ${
+            isHigh ? "red" : ""
+          }`}
         >
-          {data.sign}
+          {sign}
         </strong>
 
         {state === "idle" && (
-          <p className="idle-helper">
-            Start your camera to see predictions.
-          </p>
+          <p className="idle-helper">Start your camera to see predictions.</p>
         )}
 
         <div className="confidence-score">
-          <strong className="bold-face">{data.confidence}</strong>
+          <strong className="bold-face">{waiting ? "—%" : `${score}%`}</strong>
           <span>CONFIDENCE</span>
         </div>
 
         <div className="confidence-track">
-          <span
-            className={state === "high" ? "high" : "low"}
-            style={{ width: `${data.score}%` }}
-          />
+          <span className={isHigh ? "high" : "low"} style={{ width: `${score}%` }} />
         </div>
 
-        <p>{data.message}</p>
+        <p>{message}</p>
       </div>
 
       <div className="guesses">
         <h3 className="bold-face">Top 3 guesses</h3>
 
-        {data.guesses.map(([label, score], index) => (
+        {guesses.map(([label, value], index) => (
           <div className="guess-row" key={`${label}-${index}`}>
             <strong className="bold-face">{label}</strong>
 
             <div className="guess-track">
-              {score !== null && (
-                <span
-                  className={state === "high" ? "high" : "low"}
-                  style={{ width: `${score}%` }}
-                />
+              {value !== null && (
+                <span className={isHigh ? "high" : "low"} style={{ width: `${value}%` }} />
               )}
             </div>
 
-            <span>{score === null ? "—" : `${score}%`}</span>
+            <span>{value === null ? "—" : `${value}%`}</span>
           </div>
         ))}
       </div>
@@ -397,37 +386,60 @@ function QuestionsPanel({
 }
 
 function SentenceBuilder({
-  words,
+  signs,
   clear,
+  ask,
+  asking,
+  answer,
+  error,
 }: {
-  words: string[];
+  signs: Sign[];
   clear: () => void;
+  ask: () => void;
+  asking: boolean;
+  answer: string | null;
+  error: string | null;
 }) {
   return (
-    <section className="sentence-builder">
-      <div className="sentence-title">
-        <strong className="bold-face">Sentence builder</strong>
-        <span>Your recognized signs</span>
-      </div>
+    <>
+      <section className="sentence-builder">
+        <div className="sentence-title">
+          <strong className="bold-face">Sentence builder</strong>
+          <span>Your recognized signs</span>
+        </div>
 
-      <div className="recognized-words">
-        {words.length ? (
-          words.map((word) => (
-            <span className="word-chip bold-face" key={word}>
-              {word}
-            </span>
-          ))
-        ) : (
-          <span className="empty-sentence">
-            Recognized words will appear here.
-          </span>
-        )}
-      </div>
+        <div className="recognized-words">
+          {signs.length ? (
+            signs.map((s, i) => (
+              <span className="word-chip bold-face" key={`${s.word}-${i}`}>
+                {s.word.toUpperCase()}
+              </span>
+            ))
+          ) : (
+            <span className="empty-sentence">Recognized words will appear here.</span>
+          )}
+        </div>
 
-      <button className="secondary-button bold-face" onClick={clear}>
-        Clear
-      </button>
-    </section>
+        <button
+          className="primary-button bold-face"
+          onClick={ask}
+          disabled={!signs.length || asking}
+        >
+          {asking ? "Asking…" : "Ask"}
+        </button>
+
+        <button className="secondary-button bold-face" onClick={clear}>
+          Clear
+        </button>
+      </section>
+
+      {(answer || error) && (
+        <section className={`answer-box ${error ? "is-error" : ""}`}>
+          <strong className="bold-face">{error ? "Something went wrong" : "Answer"}</strong>
+          <p>{error ?? answer}</p>
+        </section>
+      )}
+    </>
   );
 }
 
@@ -453,9 +465,7 @@ function Vocabulary({
       <div className="sign-grid">
         {vocabulary.map((word) => (
           <div
-            className={`sign-card ${
-              highlighted.includes(word) ? "active" : ""
-            }`}
+            className={`sign-card ${highlighted.includes(word) ? "active" : ""}`}
             key={word}
           >
             <div>REFERENCE</div>
@@ -467,9 +477,12 @@ function Vocabulary({
   );
 }
 
-function Footer({ state }: { state: AppState }) {
+function Footer({ state, apiUp }: { state: AppState; apiUp: boolean | null }) {
   const status = {
     idle: "CAMERA OFF",
+    ready: "LIVE RECOGNITION",
+    recording: "RECORDING",
+    predicting: "ANALYZING",
     high: "LIVE RECOGNITION",
     low: "LOW CONFIDENCE",
     nohands: "TRACKING LOST",
@@ -478,28 +491,126 @@ function Footer({ state }: { state: AppState }) {
   return (
     <footer>
       <span>CSC 410 AI Project · The University of Tampa</span>
-      <span>{status}</span>
+      <span>
+        {apiUp === false ? "BACKEND OFFLINE · " : ""}
+        {status}
+      </span>
     </footer>
   );
 }
 
+// -------------------------------------------------------------------- app
+
 export default function App() {
-  const [state, setStateValue] = useState<AppState>("idle");
-  const [model, setModel] = useState("Random Forest");
-  const [words, setWords] = useState<string[]>([]);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const [state, setState] = useState<AppState>("idle");
+  const [prediction, setPrediction] = useState<Prediction | null>(null);
+  const [signs, setSigns] = useState<Sign[]>([]);
   const [highlighted, setHighlighted] = useState<string[]>([]);
+  const [models, setModels] = useState<string[]>(["Random Forest"]);
+  const [model, setModel] = useState("Random Forest");
+  const [apiUp, setApiUp] = useState<boolean | null>(null);
+  const [minConfidence, setMinConfidence] = useState(0.7);
+  const [answer, setAnswer] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
 
-  const setState = (next: AppState) => {
-    setStateValue(next);
+  useEffect(() => {
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then((h) => {
+        setApiUp(true);
+        setModels(h.models);
+        setModel(h.models[0]);
+        setMinConfidence(h.min_confidence);
+      })
+      .catch(() => setApiUp(false));
+  }, []);
 
-    if (next === "high" && words.length === 0) {
-      setWords(["HOW", "CHANGE", "MAJOR"]);
+  const stopCamera = () => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+  };
+
+  useEffect(() => stopCamera, []);
+
+  const startCamera = async () => {
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 640, height: 480 },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) videoRef.current.srcObject = stream;
+      setState("ready");
+    } catch {
+      setError("Could not access the webcam. Check your browser's camera permission.");
     }
+  };
 
-    setHighlighted(next === "high" ? ["HOW"] : []);
+  const recordSign = () => {
+    const stream = streamRef.current;
+    if (!stream) return;
 
-    if (next === "idle") {
-      setWords([]);
+    const chunks: Blob[] = [];
+    const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+
+    recorder.onstop = async () => {
+      setState("predicting");
+      setError(null);
+      try {
+        const result = await apiPredict(new Blob(chunks, { type: "video/webm" }));
+        setPrediction(result);
+
+        if (!result.hands_detected || !result.sign) {
+          setState("nohands");
+          setHighlighted([]);
+          return;
+        }
+
+        const good = result.confidence >= minConfidence;
+        setState(good ? "high" : "low");
+        setHighlighted([result.sign.toUpperCase()]);
+        if (good) {
+          setSigns((s) => [...s, { word: result.sign!, confidence: result.confidence }]);
+          setAnswer(null);
+        }
+      } catch (err) {
+        setState("ready");
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    };
+
+    setState("recording");
+    recorder.start();
+    setTimeout(() => recorder.state !== "inactive" && recorder.stop(), CLIP_MS);
+  };
+
+  const reset = () => {
+    stopCamera();
+    setState("idle");
+    setPrediction(null);
+    setSigns([]);
+    setHighlighted([]);
+    setAnswer(null);
+    setError(null);
+  };
+
+  const ask = async () => {
+    setAsking(true);
+    setError(null);
+    setAnswer(null);
+    try {
+      setAnswer(await apiRespond(signs));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAsking(false);
     }
   };
 
@@ -511,33 +622,49 @@ export default function App() {
         <EditorialIntro />
 
         <div className="workspace">
-          <CameraPanel state={state} setState={setState} />
+          <CameraPanel
+            state={state}
+            videoRef={videoRef}
+            hands={prediction ? prediction.hands_detected : null}
+            onStart={startCamera}
+            onRecord={recordSign}
+            onReset={reset}
+          />
 
           <PredictionPanel
             state={state}
+            prediction={prediction}
+            models={models}
             model={model}
             setModel={setModel}
           />
 
           <QuestionsPanel
             onSelect={(question) => {
-              setWords(question.words);
+              // Lets you test the LLM without signing: treated as 100% confidence.
+              setSigns(question.words.map((word) => ({ word, confidence: 1 })));
               setHighlighted(question.words);
+              setAnswer(null);
             }}
           />
         </div>
 
         <SentenceBuilder
-          words={words}
+          signs={signs}
           clear={() => {
-            setWords([]);
+            setSigns([]);
             setHighlighted([]);
+            setAnswer(null);
           }}
+          ask={ask}
+          asking={asking}
+          answer={answer}
+          error={error}
         />
 
         <Vocabulary highlighted={highlighted} state={state} />
 
-        <Footer state={state} />
+        <Footer state={state} apiUp={apiUp} />
       </main>
     </div>
   );

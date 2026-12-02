@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-multipart
+mediapipe
+opencv-python
+numpy
+pandas
+scikit-learn==1.7.2
+joblib
+ollama
