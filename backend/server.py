@@ -74,6 +74,8 @@ async def predict(video: UploadFile = File(...)):
         row = clip_to_row(landmarks)[feature_columns]
     except (RuntimeError, ValueError) as err:
         raise HTTPException(status_code=422, detail=str(err))
+    except Exception as err:  # show the real cause in the UI instead of a blank 500
+        raise HTTPException(status_code=500, detail=f"{type(err).__name__}: {err}")
     finally:
         clip_path.unlink(missing_ok=True)
 

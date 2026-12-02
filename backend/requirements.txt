@@ -1,7 +1,7 @@
 fastapi
 uvicorn
 python-multipart
-mediapipe
+mediapipe==0.10.32
 opencv-python
 numpy
 pandas

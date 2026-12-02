@@ -106,12 +106,28 @@ type Sign = { word: string; confidence: number };
 
 type AppState = "idle" | "ready" | "recording" | "predicting" | "high" | "low" | "nohands";
 
+async function readJson(res: Response, fallback: string) {
+  const text = await res.text();
+  if (!text) {
+    throw new Error(
+      "No reply from the Python server. Check that uvicorn is running in your other terminal, and look there for an error.",
+    );
+  }
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new Error(`${fallback}: ${text.slice(0, 200)}`);
+  }
+  if (!res.ok) throw new Error(body.detail ?? fallback);
+  return body;
+}
+
 async function apiPredict(clip: Blob): Promise<Prediction> {
   const form = new FormData();
   form.append("video", clip, "clip.webm");
   const res = await fetch("/api/predict", { method: "POST", body: form });
-  if (!res.ok) throw new Error((await res.json()).detail ?? "Prediction failed");
-  return res.json();
+  return readJson(res, "Prediction failed");
 }
 
 async function apiRespond(signs: Sign[]): Promise<string> {
@@ -120,8 +136,7 @@ async function apiRespond(signs: Sign[]): Promise<string> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ signs: signs.map((s) => [s.word.toLowerCase(), s.confidence]) }),
   });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.detail ?? "LLM request failed");
+  const body = await readJson(res, "LLM request failed");
   return body.answer;
 }
 
