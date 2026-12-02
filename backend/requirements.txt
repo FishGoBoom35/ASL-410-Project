@@ -4,7 +4,7 @@ python-multipart
 mediapipe==0.10.32
 opencv-python
 numpy
-pandas
+pandas<3  # 3.x DLLs get blocked by Windows Smart App Control
 scikit-learn==1.7.2
 joblib
 ollama
